@@ -17,7 +17,7 @@ endif()
 
 # Version is derived from the nearest git tag (see cmake/ProjectVersion.cmake).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ProjectVersion.cmake)
-mccoutlet_version_from_git(MCCOUTLET_VERSION MCCOUTLET_VERSION_FULL FALLBACK "3.2.2")
+mccoutlet_version_from_git(MCCOUTLET_VERSION MCCOUTLET_VERSION_FULL FALLBACK "3.3.2")
 
 project(MCCOutlet
     VERSION ${MCCOUTLET_VERSION}
@@ -40,7 +40,7 @@ option(MCCOUTLET_BUILD_CLI "Build the CLI application" ON)
 # liblsl Dependency
 # =============================================================================
 set(LSL_INSTALL_ROOT "" CACHE PATH "Path to installed liblsl (optional)")
-set(LSL_FETCH_REF "v1.18.0.b8" CACHE STRING "liblsl version to fetch from GitHub")
+set(LSL_FETCH_REF "v1.18.0.b9" CACHE STRING "liblsl version to fetch from GitHub")
 
 if(LSL_INSTALL_ROOT)
     find_package(LSL REQUIRED
