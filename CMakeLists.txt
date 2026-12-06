@@ -170,6 +170,21 @@ else()
 endif()
 
 # =============================================================================
+# License notices (app LICENSE, THIRD_PARTY_NOTICES.md, licenses/)
+# =============================================================================
+# macOS: Contents/Resources of the bundle (inside the code signature, so this must precede LSL_codesign).
+# Windows: package root. Linux: share/doc/<name>.
+if(APPLE AND MCCOUTLET_BUILD_GUI)
+    set(_notices_dest "${INSTALL_BINDIR}/${PROJECT_NAME}.app/Contents/Resources")
+elseif(WIN32 OR APPLE)
+    set(_notices_dest "${INSTALL_BINDIR}")
+else()
+    set(_notices_dest "${CMAKE_INSTALL_DOCDIR}")
+endif()
+install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION "${_notices_dest}")
+install(DIRECTORY licenses DESTINATION "${_notices_dest}")
+
+# =============================================================================
 # Qt Deployment
 # =============================================================================
 if(MCCOUTLET_BUILD_GUI)
