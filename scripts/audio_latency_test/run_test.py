@@ -66,8 +66,13 @@ def parse_args(argv=None):
     p.add_argument("--method", default="sd-callback",
                    choices=list(audio.PLAYERS),
                    help="Audio playback back-end")
-    p.add_argument("--audio-fs", type=float, default=48000.0,
-                   help="Audio output sample rate (Hz)")
+    p.add_argument("--audio-fs", type=float, default=None,
+                   help="Audio output sample rate (Hz). Default: the device's "
+                        "native rate; any other rate makes the OS resample, "
+                        "adding a fixed latency nothing reports")
+    p.add_argument("--dac-latency-us", type=float, default=0.0,
+                   help="Codec/DAC filter delay (us) added to DAC-stamped "
+                        "markers; outputBufferDacTime omits it")
     p.add_argument("--audio-device", default=None,
                    help="Output device name substring or index (default: system)")
     p.add_argument("--tone-freq", type=float, default=1000.0,
@@ -89,6 +94,11 @@ def parse_args(argv=None):
                    help="Inter-stimulus interval (s)")
     p.add_argument("--marker-label", default="tone")
     p.add_argument("--marker-name", default="AudioMarkers")
+    p.add_argument("--extra-streams", nargs="*", default=[],
+                   help="Other streams carrying the same audio (e.g. RawData "
+                        "from a LabStreamer) to record and compare with the MCC")
+    p.add_argument("--extra-channel", type=int, default=1,
+                   help="Channel of the extra streams that carries the audio")
 
     # Recording / output
     p.add_argument("--outdir", default=os.path.join(HERE, "recordings"))
@@ -161,6 +171,23 @@ def report(args, latencies, marker_times, mcc_ts, mcc_sig, info, tag):
     return stats
 
 
+def report_extras(args, xdf_path, marker_times, mcc_lat):
+    """Marker -> onset latency in each extra stream, and its difference from
+    the MCC per tone (the extra stream's error relative to the reference)."""
+    for name in args.extra_streams:
+        ts, sig = analysis.load_stream_interp(xdf_path, name, args.extra_channel)
+        lat, _ = analysis.compute_latencies(
+            marker_times, ts, sig, window=args.window, pre=args.pre,
+            thresh_frac=args.thresh_frac, abs_threshold=args.abs_threshold)
+        print()
+        print(analysis.format_summary(analysis.summarize(lat), method=f"marker -> {name}"))
+        print()
+        print(analysis.format_summary(analysis.summarize(lat - mcc_lat),
+                                      method=f"{name} - {args.mcc_name}"))
+        np.savez(os.path.splitext(xdf_path)[0] + f"_{name}.npz",
+                 latencies=lat, mcc_latencies=mcc_lat, marker_times=marker_times)
+
+
 def verify_timestamps(args, xdf_path):
     """Run the raw-timestamp health check; return an exit-code contribution.
 
@@ -206,6 +233,7 @@ def run_analyze_only(args):
     tag = os.path.splitext(os.path.basename(args.analyze_xdf))[0]
     os.makedirs(args.outdir, exist_ok=True)
     report(args, latencies, marker_times, mcc_ts, mcc_sig, info, tag)
+    report_extras(args, args.analyze_xdf, marker_times, latencies)
     return verify_timestamps(args, args.analyze_xdf)
 
 
@@ -249,13 +277,17 @@ def run_live(args):
         info = StreamInfo(args.marker_name, "Markers", 1, 0, "string",
                           f"audiomarkers_{stamp}")
         outlet = StreamOutlet(info)
+        dev = resolve_audio_device(args.audio_device)
+        if args.audio_fs is None:
+            import sounddevice as sd
+            args.audio_fs = float(sd.query_devices(dev, kind="output")["default_samplerate"])
+        print(f"Audio output at {args.audio_fs:.0f} Hz")
         tone = audio.make_tone(args.audio_fs, args.tone_freq, args.tone_dur,
                                args.amplitude, ramp=args.ramp)
-        dev = resolve_audio_device(args.audio_device)
         player = audio.make_player(
             args.method, args.audio_fs, tone, outlet, args.marker_label,
             device=dev, out_channels=args.out_channels,
-            blocksize=args.blocksize)
+            blocksize=args.blocksize, dac_latency=args.dac_latency_us * 1e-6)
         player.start()
         print(f"Audio player '{args.method}' ready "
               f"(clock offset {getattr(player, 'offset', 0.0) * 1e3:.3f} ms).")
@@ -267,7 +299,11 @@ def run_live(args):
         if not cli_bin:
             raise SystemExit("LabRecorderCLI not found; pass --labrecorder-cli "
                              "or set LABRECORDER_CLI.")
-        queries = [f'name="{args.mcc_name}"', f'name="{args.marker_name}"']
+        for name in args.extra_streams:
+            if not wait_for_stream(name):
+                raise SystemExit(f"Extra stream '{name}' not found.")
+        queries = [f'name="{args.mcc_name}"', f'name="{args.marker_name}"',
+                   *(f'name="{n}"' for n in args.extra_streams)]
         xdf_name = f"audio_latency_{tag}.xdf"
         xdf_path = os.path.join(args.outdir, xdf_name)
         lr_cli = lr.CLISession(cli_bin, xdf_path, queries)
@@ -307,6 +343,7 @@ def run_live(args):
             window=args.window, pre=args.pre,
             thresh_frac=args.thresh_frac, abs_threshold=args.abs_threshold)
         report(args, latencies, marker_times, mcc_ts, mcc_sig, info_recs, tag)
+        report_extras(args, xdf_path, marker_times, latencies)
         return verify_timestamps(args, xdf_path)
 
     finally:

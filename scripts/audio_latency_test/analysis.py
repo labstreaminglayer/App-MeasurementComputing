@@ -45,6 +45,32 @@ def load_from_xdf(path, mcc_name, marker_type="Markers", mcc_channel=0):
     return marker_times, mcc_ts, sig
 
 
+def load_stream_interp(path, name, channel=0):
+    """Load (timestamps, signal) of stream ``name`` with its clock offsets
+    *interpolated* rather than fit with one line per segment (pyxdf's
+    ``synchronize_clocks``). A remote host whose clock is slewed (chrony, NTP)
+    has a non-linear offset; a single linear fit turns that into slow wander
+    of the remote stream's timestamps, which interpolation follows.
+    """
+    import pyxdf
+
+    streams, _ = pyxdf.load_xdf(
+        path, select_streams=[{"name": name}],
+        synchronize_clocks=False, dejitter_timestamps=False)
+    if not streams:
+        raise RuntimeError(f"Stream '{name}' not found in {path}")
+    s = streams[0]
+    ts = np.asarray(s["time_stamps"], dtype=float)
+    ct = np.asarray(s["clock_times"], dtype=float)
+    cv = np.asarray(s["clock_values"], dtype=float)
+    if len(ct):
+        ts = ts + np.interp(ts, ct, cv)
+    data = np.asarray(s["time_series"], dtype=float)
+    if data.ndim == 1:
+        data = data[:, None]
+    return ts, data[:, channel]
+
+
 # --------------------------------------------------------------------------- #
 # Timestamp health check
 # --------------------------------------------------------------------------- #
@@ -223,7 +249,8 @@ def compute_latencies(marker_times, mcc_ts, mcc_sig,
 # --------------------------------------------------------------------------- #
 def summarize(latencies):
     lat = np.asarray(latencies, dtype=float)
-    valid = lat[np.isfinite(lat)]
+    ok = np.isfinite(lat)
+    valid = lat[ok]
     n_total = len(lat)
     n_valid = len(valid)
     if n_valid == 0:
@@ -240,7 +267,21 @@ def summarize(latencies):
         "max_ms": float(np.max(ms)),
         "ptp_ms": float(np.ptp(ms)),          # peak-to-peak jitter
         "iqr_ms": float(np.subtract(*np.percentile(ms, [75, 25]))),
+        # Near 0: independent per-tone jitter. Near 1: slow wander, i.e. a
+        # timestamp/clock model drifting, not detection noise.
+        "lag1": float(np.corrcoef(ms[:-1], ms[1:])[0, 1]) if n_valid > 2 else float("nan"),
+        **_drift(np.flatnonzero(ok), ms),
     }
+
+
+def _drift(k, ms):
+    """Linear trend over the run (by tone index) and the std left after it."""
+    if len(ms) < 3:
+        return {"drift_ms": float("nan"), "detrended_std_ms": float("nan")}
+    p = np.polyfit(k, ms, 1)
+    r = ms - np.polyval(p, k)
+    return {"drift_ms": float(p[0] * (k[-1] - k[0])),
+            "detrended_std_ms": float(np.std(r, ddof=2))}
 
 
 def format_summary(stats, method=""):
@@ -258,6 +299,9 @@ def format_summary(stats, method=""):
         f"  std  dev           : {stats['std_ms']:8.3f} ms",
         f"  peak-to-peak       : {stats['ptp_ms']:8.3f} ms",
         f"  IQR                : {stats['iqr_ms']:8.3f} ms",
+        f"  drift over run     : {stats['drift_ms']:8.3f} ms (linear)",
+        f"  std after detrend  : {stats['detrended_std_ms']:8.3f} ms",
+        f"  lag-1 autocorr     : {stats['lag1']:8.2f}  (~0 jitter, ~1 wander)",
     ]
     if stats.get("n_missed", 0) > 0:
         lines.append(

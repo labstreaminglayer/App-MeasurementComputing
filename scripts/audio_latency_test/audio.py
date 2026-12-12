@@ -58,6 +58,18 @@ def make_tone(fs: float, freq: float, dur: float, amplitude: float,
     return wave.astype(np.float32)
 
 
+def stream_clock_offset(stream_time, n=201):
+    """Median of ``local_clock() - stream_time()``, each LSL read bracketed by two
+    stream reads so the estimate does not inherit the cost of one clock call."""
+    d = []
+    for _ in range(n):
+        a = stream_time()
+        t = local_clock()
+        b = stream_time()
+        d.append(t - (a + b) / 2.0)
+    return float(np.median(d))
+
+
 # --------------------------------------------------------------------------- #
 # Trigger-time player (armed/triggered, marker stamped at trigger)
 # --------------------------------------------------------------------------- #
@@ -77,7 +89,8 @@ class TriggerPlayer:
     name = "sd-trigger"
 
     def __init__(self, fs, tone, outlet, marker_label, device=None,
-                 out_channels=2, blocksize=0, latency="low"):
+                 out_channels=2, blocksize=0, latency="low", dac_latency=0.0):
+        # dac_latency is unused: this player stamps the trigger, not the DAC.
         import sounddevice as sd
         self._sd = sd
         self.fs = fs
@@ -139,7 +152,7 @@ class CallbackPlayer:
     name = "sd-callback"
 
     def __init__(self, fs, tone, outlet, marker_label, device=None,
-                 out_channels=2, blocksize=0, latency="low"):
+                 out_channels=2, blocksize=0, latency="low", dac_latency=0.0):
         import sounddevice as sd
         self._sd = sd
         self.fs = fs
@@ -154,6 +167,8 @@ class CallbackPlayer:
         self._trigger = threading.Event()
         self._mq: "queue.Queue[float | None]" = queue.Queue()
         self.offset = 0.0                # local_clock() - stream.time
+        # outputBufferDacTime omits the codec/DAC filter delay; add it back.
+        self.dac_latency = dac_latency
 
         self.stream = sd.OutputStream(
             samplerate=fs, channels=out_channels, dtype="float32",
@@ -176,19 +191,13 @@ class CallbackPlayer:
             self._mq.put(None)
 
     # -- clock alignment --------------------------------------------------- #
-    def _calibrate_clock(self, n=200):
+    def _calibrate_clock(self):
         """Estimate offset between PortAudio stream time and the LSL clock.
 
         A constant offset error does not affect jitter (it cancels per marker);
-        it only shifts the absolute latency. We still average many reads to keep
-        the absolute number meaningful.
+        it only shifts the absolute latency.
         """
-        diffs = []
-        for _ in range(n):
-            t_lsl = local_clock()
-            t_pa = self.stream.time
-            diffs.append(t_lsl - t_pa)
-        self.offset = float(np.median(diffs))
+        self.offset = stream_clock_offset(lambda: self.stream.time)
 
     # -- audio callback ---------------------------------------------------- #
     def _callback(self, outdata, frames, time_info, status):
@@ -198,7 +207,7 @@ class CallbackPlayer:
             self._pos = 0
             # outputBufferDacTime is the predicted DAC time of the FIRST frame
             # in this block -- which is exactly the first tone sample we write.
-            t0 = time_info.outputBufferDacTime + self.offset
+            t0 = time_info.outputBufferDacTime + self.offset + self.dac_latency
             self._mq.put(t0)
         if self._pos is not None:
             n = min(frames, self.tone_len - self._pos)
@@ -229,7 +238,7 @@ class PyAudioPlayer:
     name = "pyaudio-callback"
 
     def __init__(self, fs, tone, outlet, marker_label, device=None,
-                 out_channels=2, blocksize=256):
+                 out_channels=2, blocksize=256, dac_latency=0.0):
         import pyaudio
         self._pa_mod = pyaudio
         self.fs = int(fs)
@@ -245,6 +254,7 @@ class PyAudioPlayer:
         self._trigger = threading.Event()
         self._mq: "queue.Queue[float | None]" = queue.Queue()
         self.offset = 0.0
+        self.dac_latency = dac_latency
 
         self._pa = pyaudio.PyAudio()
         self._stream = self._pa.open(
@@ -261,13 +271,8 @@ class PyAudioPlayer:
         self._stream.start_stream()
         self._calibrate_clock()
 
-    def _calibrate_clock(self, n=200):
-        diffs = []
-        for _ in range(n):
-            t_lsl = local_clock()
-            t_pa = self._stream.get_time()
-            diffs.append(t_lsl - t_pa)
-        self.offset = float(np.median(diffs))
+    def _calibrate_clock(self):
+        self.offset = stream_clock_offset(self._stream.get_time)
 
     def _callback(self, in_data, frame_count, time_info, status):
         if frame_count != self.blocksize:
@@ -277,7 +282,7 @@ class PyAudioPlayer:
         if self._pos is None and self._trigger.is_set():
             self._trigger.clear()
             self._pos = 0
-            t0 = time_info["output_buffer_dac_time"] + self.offset
+            t0 = time_info["output_buffer_dac_time"] + self.offset + self.dac_latency
             self._mq.put(t0)
         if self._pos is not None:
             n = min(frame_count, self.tone_len - self._pos)
