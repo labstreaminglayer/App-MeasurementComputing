@@ -60,6 +60,15 @@ run_test.py --blocksize 64            # smaller callback block -> lower latency
 run_test.py --audio-device "USB"      # pick a specific output device
 run_test.py --n-tones 200 --isi 0.5
 
+# Also record another stream carrying the same audio (e.g. a LabStreamer's
+# RawData, audio on its channel 1) and report marker -> that stream and its
+# per-tone difference from the MCC:
+run_test.py --extra-streams RawData --extra-channel 1
+
+# Absolute-latency corrections (they shift the mean, not the jitter):
+run_test.py --audio-fs 48000          # default: the output device's native rate
+run_test.py --dac-latency-us 254      # codec/DAC delay outputBufferDacTime omits
+
 # Point at a specific LabRecorderCLI:
 run_test.py --labrecorder-cli /path/to/LabRecorderCLI
 
@@ -108,6 +117,11 @@ flag trigger — they differ only in **what timestamp the marker gets**:
 
 A constant clock-offset error shifts the *absolute* latency but cancels out of
 the jitter, so the std/peak-to-peak numbers are the meaningful comparison.
+
+Each summary also splits the spread three ways: the linear drift over the run,
+the std left after removing it, and the lag-1 autocorrelation of successive
+tones (near 0: independent per-tone jitter; near 1: slow wander, i.e. a
+timestamp model drifting rather than detection noise).
 
 ## Ideas to reduce jitter further
 
