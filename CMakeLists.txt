@@ -17,7 +17,7 @@ endif()
 
 # Version is derived from the nearest git tag (see cmake/ProjectVersion.cmake).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ProjectVersion.cmake)
-mccoutlet_version_from_git(MCCOUTLET_VERSION MCCOUTLET_VERSION_FULL FALLBACK "3.4.2")
+mccoutlet_version_from_git(MCCOUTLET_VERSION MCCOUTLET_VERSION_FULL FALLBACK "3.5.0")
 
 project(MCCOutlet
     VERSION ${MCCOUTLET_VERSION}
