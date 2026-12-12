@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <random>
 #include <stdexcept>
 #include <thread>
 
@@ -31,8 +32,21 @@ constexpr double CLOCK_MIN_FIT_SECONDS = 5.0;
 // If even the best poll of the last CLOCK_RECENT_SECONDS sits more than
 // CLOCK_SLACK_SECONDS above the line, the host clock rate has changed (e.g. an
 // NTP slew) faster than the window can follow: lift the line to those polls.
+// The slack sits above the few tens of us by which the best recent poll still
+// trails the line when the polls are dithered (see pollPause()).
 constexpr double CLOCK_RECENT_SECONDS = 2.0;
-constexpr double CLOCK_SLACK_SECONDS = 20e-6;
+constexpr double CLOCK_SLACK_SECONDS = 100e-6;
+
+// Wait between scan-status polls: 0.5-1.5 ms, uniformly random. uldaq can
+// deliver scans in fixed-size transfers (100 scans every 10 ms on Linux at
+// 10 kHz); a fixed 1 ms sleep (~1.05 ms in practice) beats against that grid,
+// so for seconds at a time no poll lands soon after a transfer and the lower
+// envelope stampFor() fits, and the lift, ride up to 0.5 ms late. Random gaps
+// sample every phase of the transfer grid, so the envelope stays on it.
+void pollPause() {
+    thread_local std::minstd_rand rng{std::random_device{}()};
+    std::this_thread::sleep_for(std::chrono::microseconds(500 + rng() % 1000));
+}
 
 std::string ulErrorString(UlError err) {
     char msg[ERR_MSG_LEN]{};
@@ -585,7 +599,7 @@ bool MCCDevice::getData(std::vector<float>& buffer, double& timestamp) {
             return true;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pollPause();
     }
 
     return false;
@@ -642,7 +656,7 @@ bool MCCDevice::getDataInt32(std::vector<int32_t>& buffer, double& timestamp) {
             return true;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pollPause();
     }
 
     return false;
@@ -699,7 +713,7 @@ bool MCCDevice::getDataInt16(std::vector<int16_t>& buffer, double& timestamp) {
             return true;
         }
 
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pollPause();
     }
 
     return false;
